@@ -1,21 +1,21 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="warm-light">
+<html lang="en" data-theme="warm-light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>牧群总览 v0.9.6 · 极简墨线牧场小丘与实时运行脉搏侧栏</title>
-  <link rel="stylesheet" href="./sidebar.css?v=0.9.6">
-  <script src="./physics_engine.js?v=0.9.6" defer></script>
-  <script src="./sidebar.js?v=0.9.6" defer></script>
+  <title>Flock Overview v0.10.0 · Editorial Ink-Line Meadow &amp; Runtime Pulse Sidebar</title>
+  <link rel="stylesheet" href="./sidebar.css?v=0.10.0">
+  <script src="./physics_engine.js?v=0.10.0" defer></script>
+  <script src="./sidebar.js?v=0.10.0" defer></script>
 </head>
 <body class="sidebar-body">
-  <main class="radar-rail" id="radar-rail" aria-label="task-radar v0.9.6 极简墨线牧场小丘、实时运行脉搏与暖纸话题本侧栏">
-    <!-- Upper Zone: Scheme B Editorial Ink-Line Meadow (Border Collie Herding Sheep) -->
-    <section class="tank-deck" id="tank-deck" aria-label="极简墨线牧场小丘边牧赶羊态势舞台">
+  <main class="radar-rail" id="radar-rail" aria-label="task-radar v0.10.0 Flock Overview ink-line meadow, runtime pulse, and topic notebook sidebar">
+    <!-- Upper Zone: Editorial Ink-Line Meadow (Border Collie Herding Sheep) -->
+    <section class="tank-deck" id="tank-deck" aria-label="Editorial ink-line meadow herding overview stage">
       <header class="deck-topbar">
-        <div class="live-pill" id="live-pill" title="实时只读数据源状态（0 Token 纯本地物理引擎）">
+        <div class="live-pill" id="live-pill" title="Read-only local telemetry stream (zero LLM tokens)">
           <span class="brand-dot" id="live-dot" aria-hidden="true"></span>
-          <span class="brand-title">牧群总览</span>
+          <span class="brand-title">Flock Overview</span>
           <span class="conn-badge" id="live-label" hidden></span>
         </div>
 
@@ -26,14 +26,14 @@
             id="btn-tab-all"
             role="tab"
             aria-selected="true"
-            title="查看全部未归档话题"
+            title="Show all unarchived topics"
           >
-            <span>共 </span><span class="mono" id="count-all">0</span><span> 话题</span>
+            <span>Total </span><span class="mono" id="count-all">0</span><span> topics</span>
           </button>
         </div>
       </header>
 
-      <!-- Scheme B Editorial Ink-Line Meadow Stage (Warm Paper Surface #F6F3EC) -->
+      <!-- Editorial Ink-Line Meadow Stage (Warm Paper Surface #F6F3EC) -->
       <div class="burette-bay" id="tanks-bay">
         <div class="burette-meta-row">
           <div class="flow-toast" id="flow-toast" data-visible="false" role="status" aria-live="polite">
@@ -52,7 +52,7 @@
             id="tanks-canvas"
             width="264"
             height="126"
-            aria-label="极简墨线牧场小丘：左区待拍板、中区工作中、右区已完成，边牧实时赶羊跨木栅栏跃迁"
+            aria-label="Editorial ink-line meadow: Pending (left), Running (center), Done (right) with Border Collie herding transitions"
           ></canvas>
           <button
             type="button"
@@ -62,13 +62,13 @@
             data-active="false"
             data-tone="running"
             aria-pressed="false"
-            aria-label="筛选被活跃任务依赖的已完成话题"
-            title="有 0 项已完成话题正被活跃任务依赖，点击筛选"
+            aria-label="Filter completed topics depended on by active tasks"
+            title="0 completed topics are depended on by active tasks; click to filter"
           ></button>
         </div>
 
         <!-- Aligned Monospace 2-Digit Readouts Directly Under Each Meadow Zone (Primary 3-State Filter) -->
-        <div class="burette-readouts" id="burette-readouts" role="tablist" aria-label="牧场三态筛选">
+        <div class="burette-readouts" id="burette-readouts" role="tablist" aria-label="Meadow state filter">
           <button
             type="button"
             class="burette-col burette-col--pending"
@@ -80,10 +80,10 @@
             data-hovered="false"
             aria-selected="false"
             aria-pressed="false"
-            title="点击仅看「待拍板」话题，再次点击恢复全部"
+            title="Filter Pending topics; click again to show all"
           >
             <span class="burette-num mono" id="burette-num-pending">00</span>
-            <span class="burette-lbl">待拍板</span>
+            <span class="burette-lbl">Pending</span>
           </button>
           <button
             type="button"
@@ -96,10 +96,10 @@
             data-hovered="false"
             aria-selected="false"
             aria-pressed="false"
-            title="点击仅看「工作中」话题，再次点击恢复全部"
+            title="Filter Running topics; click again to show all"
           >
             <span class="burette-num mono" id="burette-num-running">00</span>
-            <span class="burette-lbl">工作中</span>
+            <span class="burette-lbl">Running</span>
           </button>
           <button
             type="button"
@@ -112,65 +112,65 @@
             data-hovered="false"
             aria-selected="false"
             aria-pressed="false"
-            title="点击仅看「已完成」话题，再次点击恢复全部"
+            title="Filter Done topics; click again to show all"
           >
             <span class="burette-num mono" id="burette-num-done">00</span>
-            <span class="burette-lbl">已完成</span>
+            <span class="burette-lbl">Done</span>
           </button>
         </div>
       </div>
 
-      <!-- v0.9.6 Warm Paper Real-Time Runtime Pulse Strip (Read-Only · Zero Duplication · 3 Compact Cells) -->
-      <div class="pulse-strip" id="pulse-strip" role="region" aria-label="实时运行脉搏">
+      <!-- v0.10.0 Warm Paper Real-Time Runtime Pulse Strip (Read-Only · Zero Duplication · 3 Compact Cells) -->
+      <div class="pulse-strip" id="pulse-strip" role="region" aria-label="Real-time runtime pulse">
         <div
           class="pulse-cell pulse-cell--running"
           id="pulse-running"
           data-busy="false"
-          title="当前有 0 个后台任务正在运行"
+          title="0 background tasks currently running"
         >
           <span class="pulse-dot pulse-dot--running" aria-hidden="true"></span>
-          <span class="pulse-val mono" id="pulse-running-text">0 在跑</span>
+          <span class="pulse-val mono" id="pulse-running-text">0 running</span>
         </div>
 
         <div
           class="pulse-cell pulse-cell--schedule"
           id="pulse-schedule"
           data-state="idle"
-          title="当前无阻塞任务，暂无待触发的定时任务"
+          title="No blocked tasks and no upcoming scheduled timers"
         >
           <span class="pulse-dot pulse-dot--alert" aria-hidden="true"></span>
-          <span class="pulse-val mono" id="pulse-schedule-text">临近定时 无</span>
+          <span class="pulse-val mono" id="pulse-schedule-text">Next timer: none</span>
         </div>
 
         <div
           class="pulse-cell pulse-cell--today"
           id="pulse-done-today"
           data-nonzero="false"
-          title="今日 00:00 至今累计已完成 0 个后台任务"
+          title="0 background tasks completed since 00:00 today"
         >
-          <span class="pulse-val mono" id="pulse-today-text">今日任务 0</span>
+          <span class="pulse-val mono" id="pulse-today-text">Today: 0</span>
         </div>
       </div>
     </section>
 
     <!-- Lower Zone (Core): Warm Paper Topic Book Cards & Collapsed List -->
-    <section class="pipe-section" id="pipe-section" aria-label="暖纸陶瓷话题本列表">
+    <section class="pipe-section" id="pipe-section" aria-label="Topic notebook list">
       <div class="dep-filter-bar" id="dep-filter-bar" hidden role="status" aria-live="polite">
-        <span class="dep-filter-text" id="dep-filter-text">筛选：被活跃任务依赖的已完成 (0)</span>
+        <span class="dep-filter-text" id="dep-filter-text">Filter: completed topics with active dependents (0)</span>
         <span class="dep-filter-sep" aria-hidden="true">|</span>
         <button
           type="button"
           class="dep-filter-clear"
           id="btn-dep-filter-clear"
-          title="清除依赖筛选，恢复全部话题"
-        >全部 ×</button>
+          title="Clear dependency filter and restore all topics"
+        >All ×</button>
       </div>
       <div class="pipe-scroll" id="pipe-scroll">
         <div class="pipe-stage" id="pipe-stage">
           <svg class="pipe-svg" id="pipe-svg" aria-hidden="true"></svg>
-          <div class="pipe-nodes" id="pipe-nodes" role="tree" aria-label="话题列表与可展开话题本"></div>
+          <div class="pipe-nodes" id="pipe-nodes" role="tree" aria-label="Topic list and expandable Subagent/Swarm drawers"></div>
         </div>
-        <div class="pipe-empty" id="pipe-empty" hidden>当前标签下暂无话题</div>
+        <div class="pipe-empty" id="pipe-empty" hidden>No topics in the current view</div>
       </div>
 
       <!-- Silent Single-Line Archive Fold (Collapsed by Default; Items Expandable to Topic Book) -->
@@ -182,7 +182,7 @@
           aria-expanded="false"
           aria-controls="archive-list"
         >
-          <span class="archive-label">已归档 <span class="mono" id="count-archived">0</span></span>
+          <span class="archive-label">Archived <span class="mono" id="count-archived">0</span></span>
           <span class="archive-caret" id="archive-caret" aria-hidden="true">▸</span>
         </button>
         <div class="archive-list" id="archive-list" hidden role="list"></div>
