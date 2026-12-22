@@ -140,7 +140,7 @@ _WORKER_PARSE_CACHE: Dict[Tuple[str, str], Tuple[Any, str, Tuple[Any, ...]]] = {
 _TIMER_PARSE_CACHE_MAX = 1024
 _TIMER_PARSE_CACHE: Dict[Tuple[str, str], Tuple[str, Tuple[Any, ...]]] = {}
 _CARD_SCAN_CACHE_MAX = 16
-_CARD_SCAN_CACHE: Dict[str, Tuple[int, int, int, Tuple[str, ...]]] = {}
+_CARD_SCAN_CACHE: Dict[Tuple[str, int, int], Tuple[int, int, int, Tuple[str, ...]]] = {}
 
 _NORM_RE = re.compile(r"[\s\[\]【】()（）「」『』:：\-_·—/|.,，。!！?？]+")
 _TOPIC_TAG_RE = re.compile(r"\[topic\s*:\s*([^\]]+)\]", re.I)
@@ -223,13 +223,9 @@ def redact_text(raw: Any, max_len: int = 160) -> str:
         return ""
     if "\x00" in text:
         text = text.replace("\x00", "")
-    # Pre-trim huge payloads with generous headroom so any secret crossing max_len is still redacted.
-    if max_len > 0 and len(text) > max_len + 384:
-        text = text.lstrip()
-        if len(text) > max_len + 384:
-            text = text[: max_len + 384]
-    # Strip markdown code fence noise & collapse whitespace (C-speed split/join)
-    text = " ".join(text.split())
+    # Collapse whitespace (C-speed split/join) and strip leading markdown decorators BEFORE
+    # secret redaction and truncation so padding/decorators can never split a secret across a cutoff.
+    text = " ".join(text.split()).lstrip("*#>-` ").strip()
     if not text:
         return ""
     low = text.lower()
@@ -250,7 +246,7 @@ def redact_text(raw: Any, max_len: int = 160) -> str:
         low = text.lower()
     if (":" in low or "=" in low) and any(k in low for k in _SECRET_P5_KEYS):
         text = _SECRET_PATTERNS[5][0].sub(_SECRET_PATTERNS[5][1], text)
-    # Strip leading markdown decorators for cleaner badges
+    # Strip any residual leading markdown decorators for cleaner badges
     text = text.lstrip("*#>-` ").strip()
     if max_len > 0 and len(text) > max_len:
         return text[: max_len - 1].rstrip() + "…"
@@ -667,6 +663,15 @@ def _safe_stat_sig(path: Path) -> Tuple[int, int]:
         return int(st.st_mtime_ns), int(st.st_size)
     except OSError:
         return 0, 0
+
+
+def _db_file_identity(db_path: Path) -> Tuple[str, int, int]:
+    """Return `(path_str, st_dev, st_ino)` so recreated/replaced DB files invalidate scan watermarks."""
+    try:
+        st = os.stat(db_path)
+        return str(db_path), int(st.st_dev), int(st.st_ino)
+    except OSError:
+        return str(db_path), 0, 0
 
 
 def db_wal_signature(db_path: Path) -> Tuple[int, int, int, int]:
@@ -2412,6 +2417,7 @@ def collect_snapshot(
 
                     # 6b) Scan option entries & kv.pending_ids (incremental watermark avoids re-scanning 30d closed cards)
                     card_cutoff = int(now - 30 * 86400)
+                    card_cache_key = _db_file_identity(db_path)
                     card_rows: List[Tuple[Any, Any, Any, Any]] = []
                     used_incremental_cards = False
                     cur_entries_max_n = 0
@@ -2424,7 +2430,7 @@ def collect_snapshot(
                             cur_entries_max_n = int(row_meta_e[0] or 0)
                             cur_entries_cnt = int(row_meta_e[1] or 0)
                         with _PARSE_CACHE_LOCK:
-                            cached_card_state = _CARD_SCAN_CACHE.get(db_cache_ns)
+                            cached_card_state = _CARD_SCAN_CACHE.get(card_cache_key)
                         if cached_card_state is not None:
                             prev_max_n, prev_cnt, prev_cutoff, prev_open_eids = cached_card_state
                             if (
@@ -2443,27 +2449,41 @@ def collect_snapshot(
                                             (prev_max_n, card_cutoff),
                                         )
                                     )
-                                extra_refetch = sorted(
-                                    set(prev_open_eids) | set(pending_ids)
-                                )
-                                extra_refetch = [
-                                    eid for eid in extra_refetch if eid not in dismissed
-                                ]
                                 seen_card_eids_inc: Set[str] = {str(r[0]) for r in card_rows}
-                                extra_refetch = [
-                                    eid for eid in extra_refetch if eid not in seen_card_eids_inc
-                                ]
-                                if extra_refetch:
-                                    chunk_size = 400
-                                    for start in range(0, len(extra_refetch), chunk_size):
-                                        chunk = extra_refetch[start : start + chunk_size]
+                                extra_pending_inc = sorted(
+                                    eid
+                                    for eid in pending_ids
+                                    if eid not in dismissed and eid not in seen_card_eids_inc
+                                )
+                                extra_prev_non_pending = sorted(
+                                    eid
+                                    for eid in prev_open_eids
+                                    if eid not in pending_ids
+                                    and eid not in dismissed
+                                    and eid not in seen_card_eids_inc
+                                )
+                                chunk_size = 400
+                                if extra_pending_inc:
+                                    for start in range(0, len(extra_pending_inc), chunk_size):
+                                        chunk = extra_pending_inc[start : start + chunk_size]
                                         placeholders = ",".join("?" for _ in chunk)
-                                        card_rows.extend(
-                                            conn.execute(
-                                                f"SELECT id, at, {topic_col}, data FROM entries WHERE id IN ({placeholders})",
-                                                chunk,
-                                            )
-                                        )
+                                        for row in conn.execute(
+                                            f"SELECT id, at, {topic_col}, data FROM entries WHERE id IN ({placeholders})",
+                                            chunk,
+                                        ):
+                                            card_rows.append(row)
+                                            seen_card_eids_inc.add(str(row[0]))
+                                if extra_prev_non_pending:
+                                    for start in range(0, len(extra_prev_non_pending), chunk_size):
+                                        chunk = extra_prev_non_pending[start : start + chunk_size]
+                                        placeholders = ",".join("?" for _ in chunk)
+                                        for row in conn.execute(
+                                            f"SELECT id, at, {topic_col}, data FROM entries "
+                                            f"WHERE id IN ({placeholders}) AND at >= ?",
+                                            [*chunk, card_cutoff],
+                                        ):
+                                            card_rows.append(row)
+                                            seen_card_eids_inc.add(str(row[0]))
 
                     if not used_incremental_cards:
                         card_rows = list(
@@ -2493,6 +2513,9 @@ def collect_snapshot(
                         eid_s = str(eid)
                         if eid_s in dismissed:
                             continue
+                        is_live_pending_id = eid_s in pending_ids
+                        if not is_live_pending_id and (at_sec is None or int(at_sec) < card_cutoff):
+                            continue
                         tok_info = token_meta_by_entry.get(eid_s)
                         if tok_info is not None:
                             tok_st, tok_exp = tok_info
@@ -2505,7 +2528,6 @@ def collect_snapshot(
                             continue
                         opts = d.get("options")
                         has_opts = isinstance(opts, list) and len(opts) > 0
-                        is_live_pending_id = eid_s in pending_ids
                         if not has_opts and not is_live_pending_id:
                             continue
                         pick = d.get("pick")
@@ -2554,7 +2576,7 @@ def collect_snapshot(
                         with _PARSE_CACHE_LOCK:
                             if len(_CARD_SCAN_CACHE) >= _CARD_SCAN_CACHE_MAX:
                                 _CARD_SCAN_CACHE.clear()
-                            _CARD_SCAN_CACHE[db_cache_ns] = (
+                            _CARD_SCAN_CACHE[card_cache_key] = (
                                 cur_entries_max_n,
                                 cur_entries_cnt,
                                 card_cutoff,

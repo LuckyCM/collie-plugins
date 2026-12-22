@@ -30,7 +30,7 @@
       const meta = document.querySelector('meta[name="collie-plugin-proxy-prefix"]');
       const content = meta ? meta.getAttribute("content") : "";
       const p = String(content || "").trim().replace(/\/+$/, "");
-      if (p && p.startsWith("/")) return p;
+      if (p && p.startsWith("/") && !p.startsWith("//")) return p;
     } catch {}
     return "";
   }
@@ -51,11 +51,11 @@
     const fromMeta = readMetaProxyPrefix();
     if (fromMeta) return fromMeta;
     const fromCfg = String(cfgPrefix || "").trim().replace(/\/+$/, "");
-    if (fromCfg && fromCfg.startsWith("/")) return fromCfg;
+    if (fromCfg && fromCfg.startsWith("/") && !fromCfg.startsWith("//")) return fromCfg;
     try {
       if (typeof window !== "undefined" && typeof window.__colliePluginProxyPrefix === "string") {
         const p = window.__colliePluginProxyPrefix.trim().replace(/\/+$/, "");
-        if (p && p.startsWith("/")) return p;
+        if (p && p.startsWith("/") && !p.startsWith("//")) return p;
       }
     } catch {}
     try {
@@ -3907,32 +3907,6 @@
     return min;
   }
 
-  function addNeighborLink(map, a, b) {
-    if (!a || !b || a === b) return;
-    let setA = map.get(a);
-    if (!setA) {
-      setA = new Set();
-      map.set(a, setA);
-    }
-    setA.add(b);
-    let setB = map.get(b);
-    if (!setB) {
-      setB = new Set();
-      map.set(b, setB);
-    }
-    setB.add(a);
-  }
-
-  function recordSequenceNeighbors(seq, d1Map, d2Map, d3Map) {
-    for (let i = 0; i < seq.length; i++) {
-      const cur = seq[i];
-      if (!cur) continue;
-      if (i >= 1) addNeighborLink(d1Map, cur, seq[i - 1]);
-      if (i >= 2) addNeighborLink(d2Map, cur, seq[i - 2]);
-      if (i >= 3) addNeighborLink(d3Map, cur, seq[i - 3]);
-    }
-  }
-
   function pickAntiCollisionLane(rootId, d1Lanes, d2Lanes, d3Lanes, recentLanes) {
     const base = hashTopicLane(rootId);
     const usage = new Array(LANE_COUNT).fill(0);
@@ -3975,85 +3949,6 @@
       }
     }
     return bestLane;
-  }
-
-  function assignTopicColors(allTopics, rowRoots, groups, aliases) {
-    // Migrate session color assignments across root aliases so topics stay visually stable.
-    if (aliases) {
-      for (const [oldRoot, newRoot] of aliases) {
-        if (assignedLanes.has(oldRoot) && !assignedLanes.has(newRoot)) {
-          assignedLanes.set(newRoot, assignedLanes.get(oldRoot));
-        }
-        assignedLanes.delete(oldRoot);
-      }
-    }
-
-    // Build visible chronological runs from #super-thread and display orders from dock strips.
-    const visibleTimelineRuns = [];
-    for (let i = 0; i < rowRoots.length; i++) {
-      const rid = rowRoots[i];
-      if (!rid || archivedTopics.has(rid)) continue;
-      if (visibleTimelineRuns[visibleTimelineRuns.length - 1] !== rid) {
-        visibleTimelineRuns.push(rid);
-      }
-    }
-
-    const d1Map = new Map();
-    const d2Map = new Map();
-    const d3Map = new Map();
-    recordSequenceNeighbors(visibleTimelineRuns, d1Map, d2Map, d3Map);
-    for (const items of Object.values(groups)) {
-      recordSequenceNeighbors(items.map((t) => t.rootId), d1Map, d2Map, d3Map);
-    }
-
-    // Assign in deterministic order: visible timeline (oldest -> newest) first so
-    // appending new messages never shifts earlier topics' colors, then dock strips.
-    const orderedRoots = [];
-    const seen = new Set();
-    const pushRoot = (rid) => {
-      if (!rid || seen.has(rid)) return;
-      seen.add(rid);
-      orderedRoots.push(rid);
-    };
-    for (const rid of visibleTimelineRuns) pushRoot(rid);
-    for (const items of Object.values(groups)) {
-      for (const t of items) pushRoot(t.rootId);
-    }
-    for (const rid of allTopics.keys()) pushRoot(rid);
-
-    const resolved = new Map();
-    const recentLanes = [];
-    const collectLanes = (neighborSet) => {
-      if (!neighborSet) return [];
-      const out = [];
-      for (const nid of neighborSet) {
-        if (resolved.has(nid)) out.push(resolved.get(nid));
-      }
-      return out;
-    };
-
-    for (const rid of orderedRoots) {
-      const d1Lanes = collectLanes(d1Map.get(rid));
-      const d2Lanes = collectLanes(d2Map.get(rid));
-      const d3Lanes = collectLanes(d3Map.get(rid));
-      const existing = assignedLanes.get(rid);
-      const validExisting = Number.isInteger(existing) && existing >= 0 && existing < LANE_COUNT;
-
-      let lane;
-      if (validExisting && minHueDistance(existing, d1Lanes) >= 2) {
-        // Keep session-stable hue whenever it does not collide with immediate neighbors.
-        lane = existing;
-      } else {
-        lane = pickAntiCollisionLane(rid, d1Lanes, d2Lanes, d3Lanes, recentLanes);
-      }
-
-      resolved.set(rid, lane);
-      assignedLanes.set(rid, lane);
-      const topic = allTopics.get(rid);
-      if (topic) topic.lane = lane;
-      recentLanes.push(lane);
-      if (recentLanes.length >= LANE_COUNT) recentLanes.shift();
-    }
   }
 
   function cleanLabel(text, maxLen = 30) {
@@ -5485,8 +5380,9 @@
   }
 
   function buildSettingsApiUrl() {
-    const pref = resolveProxyPrefix(CFG.proxyPrefix);
-    return `${pref}/api/super/settings`;
+    // Hub's own authenticated settings endpoint lives at the same-origin root;
+    // prefixing proxyPrefix routes through /plugins/task-radar/ and drops Hub session cookies (401).
+    return "/api/super/settings";
   }
 
   async function fetchSameOriginSettings() {
@@ -5501,13 +5397,21 @@
       const ct = (res.headers?.get?.("content-type") || "").toLowerCase();
       if (!ct.includes("application/json")) return null;
       const data = await res.json();
-      if (!data || typeof data !== "object" || !data.settings || typeof data.settings !== "object") {
+      if (
+        !data ||
+        typeof data !== "object" ||
+        !data.settings ||
+        typeof data.settings !== "object" ||
+        Array.isArray(data.settings)
+      ) {
         return null;
       }
-      if (!Object.prototype.hasOwnProperty.call(data.settings, "default_web_plugin")) {
-        return null;
-      }
-      return data.settings;
+      // Hub Go structs omit empty default_web_plugin via `omitempty`; treat missing key as "".
+      const currentDefault =
+        typeof data.settings.default_web_plugin === "string"
+          ? data.settings.default_web_plugin
+          : "";
+      return Object.assign({}, data.settings, { default_web_plugin: currentDefault });
     } catch {
       return null;
     }
@@ -5536,17 +5440,17 @@
     defaultWebError = false;
     syncAll({ immediateDock: true });
     try {
-      const current = await fetchSameOriginSettings();
-      if (!current) throw new Error("settings_unavailable");
       const targetPluginId = String(CFG.pluginId || "task-radar");
-      const nextSettings = Object.assign({}, current, { default_web_plugin: targetPluginId });
       const res = await window.fetch(buildSettingsApiUrl(), {
-        method: "POST",
+        method: "PATCH",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ settings: nextSettings }),
+        body: JSON.stringify({ default_web_plugin: targetPluginId }),
       });
-      if (!res || !res.ok) throw new Error("settings_save_failed");
+      if (!res || !res.ok) {
+        const status = res && typeof res.status === "number" ? res.status : 0;
+        throw new Error(status ? `settings_patch_failed_${status}` : "settings_patch_failed");
+      }
       if (!enabled) return;
       defaultWebState = "just_set";
       defaultWebError = false;
@@ -6229,6 +6133,21 @@
     if (dockControls) dockControls.modeSwitch.hidden = true;
   }
 
+  function isKeyboardTopicArchived(rootId) {
+    if (!rootId) return false;
+    if (collectorSnapshot) {
+      for (let i = 0; i < sharedLocalArchivedDisplay.length; i++) {
+        const entry = sharedLocalArchivedDisplay[i];
+        if (entry && (entry.canonicalKey === rootId || entry.rootId === rootId)) {
+          return true;
+        }
+      }
+      const rec = topics.get(rootId);
+      if (rec && rec.category === "archived") return true;
+    }
+    return archivedTopics.has(rootId);
+  }
+
   function renderDock(groups, pendingIds) {
     const app = document.getElementById("app");
     const view = document.getElementById("v-collie");
@@ -6317,7 +6236,7 @@
       lane.section.hidden = key !== "done" && !items.length;
     }
     if (keyboardTopic && document.activeElement !== active) {
-      const topic = !archivedTopics.has(keyboardTopic) ? (topics.get(keyboardTopic) || current) : current;
+      const topic = !isKeyboardTopicArchived(keyboardTopic) ? (topics.get(keyboardTopic) || current) : current;
       const button = lanes.get(topic?.category)?.chips.get(topic?.rootId)?.button;
       const fallback = Array.from(lanes.values())
         .map((lane) => (!lane.section.hidden ? lane.list.querySelector(".tl-chip-topic") : null))

@@ -459,7 +459,7 @@ html[data-embed="1"] .radar-rail {
   line-height: 1;
   display: inline-flex;
   align-items: center;
-  gap: 0;
+  gap: 3px;
   white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;

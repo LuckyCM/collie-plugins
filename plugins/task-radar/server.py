@@ -14,9 +14,10 @@ Pure Python standard library only (`ThreadingHTTPServer`, runs cleanly under `py
   to `upstream_url` (default `"auto"`, automatically chaining with any verified running loopback
   Collie UI proxy plugin and falling back to `fallback_upstream_url` `http://127.0.0.1:7788`,
   with loop protection via `X-Task-Radar-Hop` and `X-Task-Radar-Origin`).
-- Injects deferred sidebar & merged Topic Lanes assets (plus `<meta name="collie-plugin-proxy-prefix">`
-  inside `<head>` when `X-Forwarded-Prefix` is set — zero inline `<script>`) ONLY on root HTML
-  responses (`/` or `/index.html`, `200`, `text/html`, without `?native=1`).
+- Injects deferred sidebar & merged Topic Lanes assets (plus a tiny synchronous external
+  `proxy_prefix.js` before `<head>` and `<meta name="collie-plugin-proxy-prefix">` inside `<head>`
+  when `X-Forwarded-Prefix` is set — zero inline `<script>`) ONLY on root HTML responses
+  (`/` or `/index.html`, `200`, `text/html`, without `?native=1`).
 - Supports `--start-service`, `--stop-service`, `--restart-service`, and `--serve`
   with verified PID ownership and zero-residue clean shutdown.
 """
@@ -92,6 +93,8 @@ DEFAULT_LOOKBACK_DAYS = 7
 INTERNAL_PREFIX = "/_task_radar"
 EXPECTED_PROXY_PREFIX = f"/plugins/{PLUGIN_ID}"
 STATIC_NO_STORE_CACHE_CONTROL = "no-store, no-cache, must-revalidate"
+PROXY_PREFIX_JS_BASE = "/_task_radar/static/proxy_prefix.js"
+PROXY_PREFIX_JS_SRC = f"{PROXY_PREFIX_JS_BASE}?v={PLUGIN_VERSION}"
 INJECT_SCRIPT_BASE = "/_task_radar/static/inject.js"
 INJECT_SCRIPT_SRC = f"{INJECT_SCRIPT_BASE}?v={PLUGIN_VERSION}"
 INJECT_TAG_BYTES = f'\n<script src="{INJECT_SCRIPT_SRC}" defer></script>\n'.encode("utf-8")
@@ -959,30 +962,45 @@ def inject_task_radar_script(
 
     - Strictly skipped on `?native=1` (caller checks `is_native_bypass_query`).
     - Zero inline `<script>` injection: Topic Lanes config is serialized via HTML-escaped
-      `data-tl-cfg` on the deferred `<script>` tag, and `X-Forwarded-Prefix` is passed via
-      a non-inline `<meta name="collie-plugin-proxy-prefix" content="...">` placed strictly
-      inside `<head>` for full strict-CSP compliance.
+      `data-tl-cfg` on the deferred `<script>` tag. When `X-Forwarded-Prefix` is set, a tiny
+      synchronous external `proxy_prefix.js` `<script src="...">` is placed immediately BEFORE
+      `<head>` so `window.__colliePluginProxyPrefix` is populated before Collie Hub's `<head>`
+      proxy shim runs (preventing Hub from rewriting `/api/*` through `/plugins/task-radar/`
+      into 401), alongside `<meta name="collie-plugin-proxy-prefix" content="...">` inside `<head>`.
     """
     out = html_bytes
-    if proxy_prefix and b'name="collie-plugin-proxy-prefix"' not in out:
-        prefix_attr = _html.escape(proxy_prefix, quote=True)
-        meta_tag = f'\n<meta name="collie-plugin-proxy-prefix" content="{prefix_attr}">'.encode("utf-8")
-        if HEAD_OPEN_RE.search(out):
-            out = HEAD_OPEN_RE.sub(lambda m: m.group(0) + meta_tag, out, count=1)
-        elif HEAD_CLOSE_RE.search(out):
-            out = HEAD_CLOSE_RE.sub(lambda m: meta_tag + b"\n" + m.group(0), out, count=1)
-        else:
-            out = meta_tag + b"\n" + out
+    asset_prefix = proxy_prefix.rstrip("/") if proxy_prefix else ""
+    if asset_prefix:
+        prefix_attr = _html.escape(asset_prefix, quote=True)
+        if PROXY_PREFIX_JS_BASE.encode("utf-8") not in out:
+            proxy_script_src = _html.escape(f"{asset_prefix}{PROXY_PREFIX_JS_SRC}", quote=True)
+            proxy_script_tag = (
+                f'<script src="{proxy_script_src}" data-proxy-prefix="{prefix_attr}"></script>\n'
+            ).encode("utf-8")
+            if HEAD_OPEN_RE.search(out):
+                out = HEAD_OPEN_RE.sub(lambda m: proxy_script_tag + m.group(0), out, count=1)
+            else:
+                out = proxy_script_tag + out
+
+        if b'name="collie-plugin-proxy-prefix"' not in out:
+            meta_tag = f'\n<meta name="collie-plugin-proxy-prefix" content="{prefix_attr}">'.encode("utf-8")
+            if HEAD_OPEN_RE.search(out):
+                out = HEAD_OPEN_RE.sub(lambda m: m.group(0) + meta_tag, out, count=1)
+            elif HEAD_CLOSE_RE.search(out):
+                out = HEAD_CLOSE_RE.sub(lambda m: meta_tag + b"\n" + m.group(0), out, count=1)
+            else:
+                out = meta_tag + b"\n" + out
 
     tl_cfg = (
         dict(topic_lanes_cfg)
         if isinstance(topic_lanes_cfg, dict)
-        else resolve_topic_lanes_ui_cfg({}, proxy_prefix=proxy_prefix)
+        else resolve_topic_lanes_ui_cfg({}, proxy_prefix=asset_prefix)
     )
     tl_enabled = bool(tl_cfg.get("defaultEnabled", True))
 
     if tl_enabled and TOPIC_LANES_CSS_BASE.encode("utf-8") not in out:
-        css_tag = f'\n<link rel="stylesheet" href="{TOPIC_LANES_CSS_HREF}">\n'.encode("utf-8")
+        css_href = _html.escape(f"{asset_prefix}{TOPIC_LANES_CSS_HREF}", quote=True)
+        css_tag = f'\n<link rel="stylesheet" href="{css_href}">\n'.encode("utf-8")
         if HEAD_CLOSE_RE.search(out):
             out = HEAD_CLOSE_RE.sub(lambda m: css_tag + m.group(0), out, count=1)
         else:
@@ -990,12 +1008,17 @@ def inject_task_radar_script(
 
     body_tags: List[bytes] = []
     if INJECT_SCRIPT_BASE.encode("utf-8") not in out:
-        body_tags.append(INJECT_TAG_BYTES)
+        if asset_prefix:
+            inject_src = _html.escape(f"{asset_prefix}{INJECT_SCRIPT_SRC}", quote=True)
+            body_tags.append(f'\n<script src="{inject_src}" defer></script>\n'.encode("utf-8"))
+        else:
+            body_tags.append(INJECT_TAG_BYTES)
     if tl_enabled and TOPIC_LANES_JS_BASE.encode("utf-8") not in out:
         cfg_json = json.dumps(tl_cfg, ensure_ascii=False, separators=(",", ":"))
         cfg_attr = _html.escape(cfg_json, quote=True)
+        tl_src = _html.escape(f"{asset_prefix}{TOPIC_LANES_JS_SRC}", quote=True)
         tl_script_tag = (
-            f'<script src="{TOPIC_LANES_JS_SRC}" data-tl-cfg="{cfg_attr}" defer></script>\n'
+            f'<script src="{tl_src}" data-tl-cfg="{cfg_attr}" defer></script>\n'
         ).encode("utf-8")
         body_tags.append(tl_script_tag)
 
@@ -1176,21 +1199,21 @@ class TopicColorRegistry:
                 self._file_version = self.REGISTRY_VERSION
                 self._file_lane_count = self.lane_count
             out = dict(self._colors)
-        if should_write and self.path is not None:
-            try:
-                payload = json.dumps(
-                    {
-                        "version": self.REGISTRY_VERSION,
-                        "lane_count": self.lane_count,
-                        "colors": out,
-                    },
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    indent=2,
-                ) + "\n"
-                _write_private_file(self.path, payload)
-            except OSError:
-                pass
+            if should_write and self.path is not None:
+                try:
+                    payload = json.dumps(
+                        {
+                            "version": self.REGISTRY_VERSION,
+                            "lane_count": self.lane_count,
+                            "colors": out,
+                        },
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        indent=2,
+                    ) + "\n"
+                    _write_private_file(self.path, payload)
+                except OSError:
+                    pass
         return out
 
 
@@ -1242,17 +1265,18 @@ class SnapshotCache:
     def _try_cache_hit(
         self,
         now_m: float,
-        min_ttl: float,
+        max_age: float,
     ) -> Optional[Tuple[Dict[str, Any], str, str, bytes]]:
         with self._lock:
             snap = self._cached_snap
             if snap is None:
                 return None
             age = now_m - self._cached_at
-            if age < min_ttl:
+            if age < self.ttl_sec:
                 self.cache_hit_count += 1
                 return snap, self._cached_fp, self._cached_json, self._cached_json_bytes
-            if age >= self.unchanged_ttl_sec:
+            effective_unchanged_ttl = max(self.unchanged_ttl_sec, max_age)
+            if age >= effective_unchanged_ttl:
                 return None
             cached_sig = self._cached_sig
             probe_paths = self._cached_probe_paths
@@ -1273,19 +1297,15 @@ class SnapshotCache:
         *,
         max_age_sec: Optional[float] = None,
     ) -> Tuple[Dict[str, Any], str, str, bytes]:
-        min_ttl = (
-            max(self.ttl_sec, float(max_age_sec))
-            if (max_age_sec is not None and max_age_sec > 0)
-            else self.ttl_sec
-        )
+        max_age = float(max_age_sec) if (max_age_sec is not None and max_age_sec > 0) else 0.0
         if not force:
-            hit = self._try_cache_hit(time.monotonic(), min_ttl)
+            hit = self._try_cache_hit(time.monotonic(), max_age)
             if hit is not None:
                 return hit
 
         with self._refresh_lock:
             if not force:
-                hit = self._try_cache_hit(time.monotonic(), min_ttl)
+                hit = self._try_cache_hit(time.monotonic(), max_age)
                 if hit is not None:
                     return hit
 
@@ -1314,16 +1334,24 @@ class SnapshotCache:
                         migrated_keys=reassigned_keys if needs_migration else None,
                         force_upgrade=needs_migration,
                     )
-                    snap["topic_colors"] = locked
-                    # Guarantee every topic's color_index strictly matches the locked registry
-                    for item in snap.get("topics") or []:
-                        if not isinstance(item, dict):
-                            continue
-                        key = collector.canonical_topic_color_key(
-                            str(item.get("topic") or item.get("title") or item.get("id") or "")
-                        )
-                        if key in locked:
-                            item["color_index"] = locked[key]
+                else:
+                    locked = snap.get("topic_colors") if isinstance(snap.get("topic_colors"), dict) else {}
+
+                # Guarantee every topic's color_index matches the locked registry, and emit ONLY
+                # currently active (non-archived) topics in snapshot/SSE `topic_colors` to prevent
+                # unbounded payload growth over time.
+                active_topic_colors: Dict[str, int] = {}
+                for item in snap.get("topics") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    key = collector.canonical_topic_color_key(
+                        str(item.get("topic") or item.get("title") or item.get("id") or "")
+                    )
+                    if key in locked:
+                        item["color_index"] = locked[key]
+                        if item.get("bucket") != "archived":
+                            active_topic_colors[key] = locked[key]
+                snap["topic_colors"] = active_topic_colors
                 fp = collector.snapshot_fingerprint(snap)
                 snap_json = json.dumps(snap, ensure_ascii=False, separators=(",", ":"))
                 snap_json_bytes = snap_json.encode("utf-8")
@@ -1763,12 +1791,17 @@ class TaskRadarHandler(BaseHTTPRequestHandler):
 
         if sub == "/api/colors":
             snap, _ = self.server.cache.get(force=False)
+            colors_map = (
+                snap["topic_colors"]
+                if isinstance(snap.get("topic_colors"), dict)
+                else self.server.color_registry.snapshot_copy()
+            )
             self._send_json(
                 200,
                 {
                     "version": __version__,
                     "lane_count": collector.TOPIC_LANE_COUNT,
-                    "colors": snap.get("topic_colors") or self.server.color_registry.snapshot_copy(),
+                    "colors": colors_map,
                 },
             )
             return True
@@ -2546,13 +2579,45 @@ class TaskRadarHandler(BaseHTTPRequestHandler):
 
 def _write_private_file(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
-    tmp.write_text(content, encoding="utf-8")
+    data = content.encode("utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    tmp_path: Optional[Path] = None
+    fd = -1
+    for _ in range(16):
+        cand = path.with_name(
+            f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}"
+        )
+        try:
+            fd = os.open(str(cand), flags, 0o600)
+            tmp_path = cand
+            break
+        except FileExistsError:
+            continue
+    if fd < 0 or tmp_path is None:
+        raise OSError(f"failed to allocate unique temp file for {path}")
     try:
-        tmp.chmod(0o600)
-    except OSError:
-        pass
-    tmp.replace(path)
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1
+            fh.write(data)
+            fh.flush()
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(str(tmp_path), str(path))
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _cleanup_runtime_files(data_dir: Path, expected_pid: Optional[int] = None) -> None:

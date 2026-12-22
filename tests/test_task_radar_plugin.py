@@ -1975,6 +1975,17 @@ class TestServerSecurityAndProxy(unittest.TestCase):
                     self.assertNotIn("127.0.0.1:*", csp)
                     self.assertNotIn("localhost:*", csp)
                     self.assertIn(b"?v=0.10.0", body)
+                    # Verify synchronous external proxy_prefix.js is served under both direct & /plugins/task-radar/ paths
+                    for asset_path in (
+                        "/_task_radar/static/proxy_prefix.js?v=0.10.0",
+                        "/plugins/task-radar/_task_radar/static/proxy_prefix.js?v=0.10.0",
+                    ):
+                        conn.request("GET", asset_path)
+                        r_pp = conn.getresponse()
+                        b_pp = r_pp.read()
+                        self.assertEqual(r_pp.status, 200)
+                        self.assertIn("javascript", (r_pp.getheader("Content-Type") or "").lower())
+                        self.assertIn(b"__colliePluginProxyPrefix", b_pp)
                 finally:
                     conn.close()
             finally:
@@ -1983,23 +1994,40 @@ class TestServerSecurityAndProxy(unittest.TestCase):
     def test_head_injection_places_non_inline_meta_inside_head(self) -> None:
         html = b"<!DOCTYPE html><html><head lang='en'><title>Collie</title></head><body><div>hi</div></body></html>"
         injected = server.inject_task_radar_script(html, proxy_prefix="/plugins/task-radar")
-        head_open_end = injected.index(b"<head lang='en'>") + len(b"<head lang='en'>")
+        head_open_start = injected.index(b"<head lang='en'>")
+        head_open_end = head_open_start + len(b"<head lang='en'>")
         head_close = injected.index(b"</head>")
+        proxy_tag = (
+            b'<script src="/plugins/task-radar/_task_radar/static/proxy_prefix.js?v=0.10.0"'
+            b' data-proxy-prefix="/plugins/task-radar"></script>'
+        )
         meta_tag = b'<meta name="collie-plugin-proxy-prefix" content="/plugins/task-radar">'
+        self.assertIn(proxy_tag, injected)
         self.assertIn(meta_tag, injected)
+        proxy_idx = injected.index(proxy_tag)
         meta_idx = injected.index(meta_tag)
-        # Strictly inside <head>...</head>, NEVER before <head>, and ZERO inline <script>
+        # External sync proxy_prefix.js sits BEFORE <head> (short-circuiting Hub's <head> shim),
+        # <meta> sits strictly inside <head>...</head>, and ZERO inline <script> exists anywhere.
+        self.assertLess(proxy_idx, head_open_start)
         self.assertGreaterEqual(meta_idx, head_open_end)
         self.assertLess(meta_idx, head_close)
         self.assertNotIn(b"<script>window.__colliePluginProxyPrefix", injected)
-        self.assertNotIn(b"<script>", injected[:head_close])
-        self.assertIn(b'/_task_radar/static/topic-lanes.css?v=0.10.0', injected)
+        self.assertNotIn(b"<script>", injected)
+        self.assertIn(b'/plugins/task-radar/_task_radar/static/topic-lanes.css?v=0.10.0', injected)
         self.assertLess(injected.index(b"topic-lanes.css"), head_close)
-        self.assertIn(b'/_task_radar/static/inject.js?v=0.10.0', injected)
-        self.assertIn(b'/_task_radar/static/topic-lanes.js?v=0.10.0', injected)
+        self.assertIn(b'/plugins/task-radar/_task_radar/static/inject.js?v=0.10.0', injected)
+        self.assertIn(b'/plugins/task-radar/_task_radar/static/topic-lanes.js?v=0.10.0', injected)
         self.assertIn(b'data-tl-cfg="', injected)
         self.assertLess(injected.index(b"inject.js"), injected.index(b"</body>"))
         self.assertLess(injected.index(b"topic-lanes.js"), injected.index(b"</body>"))
+
+        # Direct root access (proxy_prefix="") omits proxy_prefix.js & meta and uses root /_task_radar/ paths
+        direct = server.inject_task_radar_script(html, proxy_prefix="")
+        self.assertNotIn(b"proxy_prefix.js", direct)
+        self.assertNotIn(b'name="collie-plugin-proxy-prefix"', direct)
+        self.assertIn(b'href="/_task_radar/static/topic-lanes.css?v=0.10.0"', direct)
+        self.assertIn(b'src="/_task_radar/static/inject.js?v=0.10.0"', direct)
+        self.assertIn(b'src="/_task_radar/static/topic-lanes.js?v=0.10.0"', direct)
 
     def test_no_post_replay_after_connect_and_failover_only_on_connect_error(self) -> None:
         fallback_hits: List[Tuple[str, bytes]] = []
@@ -6212,12 +6240,36 @@ class TestV010SecurityAndMergedTopicLanes(unittest.TestCase):
             if "CSS.escape(" in line and "typeof CSS.escape" not in line
         ]
         self.assertEqual(len(css_escape_lines), 1, f"Expected CSS.escape() only inside escapeCssIdent, got: {css_escape_lines}")
-        # 3. Zero hardcoded /api/super/settings without proxyPrefix
-        self.assertNotIn('window.fetch("/api/super/settings"', tl_js)
+        # 3. Same-origin /api/super/settings (no proxyPrefix), PATCH-only default_web_plugin, dead-code removal,
+        #    and unified Chinese sidebar labels + non-zero .total-pill gap
+        self.assertIn('return "/api/super/settings";', tl_js)
+        self.assertNotIn("`${pref}/api/super/settings`", tl_js)
+        self.assertIn('method: "PATCH"', tl_js)
+        self.assertNotIn('Object.prototype.hasOwnProperty.call(data.settings, "default_web_plugin")', tl_js)
+        self.assertNotIn("function assignTopicColors(", tl_js)
+        self.assertNotIn("function recordSequenceNeighbors(", tl_js)
+        self.assertNotIn("function addNeighborLink(", tl_js)
         self.assertIn('meta[name="collie-plugin-proxy-prefix"]', tl_js)
         self.assertIn('meta[name="collie-plugin-proxy-prefix"]', inject_js)
         self.assertIn('meta[name="collie-plugin-proxy-prefix"]', sidebar_js)
         self.assertIn("Object.create(null)", tl_js)
+
+        sidebar_html = (STATIC_DIR / "sidebar.html").read_text(encoding="utf-8")
+        sidebar_css = (STATIC_DIR / "sidebar.css").read_text(encoding="utf-8")
+        self.assertIn('lang="zh-CN"', sidebar_html)
+        self.assertIn("<span>共</span><span class=\"mono\" id=\"count-all\">0</span><span>个话题</span>", sidebar_html)
+        self.assertIn(">待拍板<", sidebar_html)
+        self.assertIn(">工作中<", sidebar_html)
+        self.assertIn(">已完成<", sidebar_html)
+        self.assertIn("已归档 ", sidebar_html)
+        self.assertNotIn("<span>Total </span>", sidebar_html)
+        self.assertNotIn(">Pending<", sidebar_html)
+        self.assertNotIn(">Running<", sidebar_html)
+        self.assertNotIn(">Done<", sidebar_html)
+        self.assertNotIn("Archived <span", sidebar_html)
+        total_pill_block = re.search(r"\.total-pill\s*\{([^}]+)\}", sidebar_css)
+        self.assertIsNotNone(total_pill_block)
+        self.assertIn("gap: 3px;", total_pill_block.group(1))
 
         # Runtime Node.js behavioral tests:
         # (a) inject.js reads <meta name="collie-plugin-proxy-prefix"> without inline window global
